@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -211,6 +211,44 @@ test('Work-Type: require sai 0 quando válido, 1 quando inválido', () => {
 
 test('mensagens de correção citam Work-Type', () => {
   assert.match(ev('sem trailer').howToFix, /Work-Type: <tipo>/);
+});
+
+test('PR de release para a main é isento, só do próprio repo', () => {
+  const rel = { headRef: 'release-please--branches--main--components--x', baseRef: 'main', headRepo: 'o/r', baseRepo: 'o/r', mode: 'require' };
+  assert.deepEqual([ev('', rel).status, ev('', rel).exitCode], ['release', 0]);
+  assert.equal(ev('', { ...rel, headRef: 'homolog' }).status, 'release');
+  for (const no of [{ headRepo: 'fork/r' }, { headRepo: '' }, { baseRef: 'dev' }, { headRef: 'fix/homolog' }, { headRef: 'homolog-2' }, { headRef: 'release-notes' }]) {
+    assert.equal(ev('', { ...rel, ...no }).exitCode, 1, JSON.stringify(no));
+  }
+});
+
+test('avisos não citam data nem bloqueio futuro', () => {
+  const wf = readFileSync(WORKFLOW_PATH, 'utf8');
+  const tpl = readFileSync(new URL('../../.github/pull_request_template.md', import.meta.url), 'utf8');
+  for (const t of [wf, tpl]) assert.doesNotMatch(t, /29\/11|30\/11|fica bloqueado/);
+});
+
+test('corpo malicioso: o passo real do workflow não executa nada nem injeta comando', () => {
+  const wf = readFileSync(WORKFLOW_PATH, 'utf8');
+  const run = wf.slice(wf.indexOf('        run: |\n') + '        run: |\n'.length).split('\n').map((l) => l.replace(/^ {10}/, '')).join('\n');
+  assert.doesNotMatch(run, /\$\{\{/, 'nenhuma expressão do Actions dentro do script');
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'itr-evil-')));
+  const pwned = join(dir, 'pwned');
+  const evil = `"; touch ${pwned}; "\n'; touch ${pwned}; '\n\`touch ${pwned}\`\n$(touch ${pwned})\nINITIATIVE_TRAILER_MJS\r\n::error::x\n`;
+  const exec = (PR_BODY, extra = {}) => spawnSync('bash', ['-e', '-c', run], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, RUNNER_TEMP: dir, MODE: 'warn', PR_NUMBER: '1', PR_AUTHOR: 'dev', PR_BODY, ...extra },
+  });
+  const bodies = [evil, `${evil}\nInitiative: $(touch ${pwned})`, `${evil}\nInitiative: "\`touch ${pwned}\`"`, `${evil}\nInitiative: none (x%0A::error::y)`];
+  for (const b of bodies) {
+    const r = exec(b);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim().split('\n').length, 1, r.stdout);
+    assert.match(r.stdout, /^::(warning|notice) title=/);
+  }
+  assert.equal(exec(evil, { PR_HEAD_REF: `$(touch ${pwned})`, PR_BASE_REF: 'main', PR_HEAD_REPO: 'o/r', REPO: 'o/r' }).status, 0);
+  assert.equal(existsSync(pwned), false);
+  assert.equal(exec(`${evil}\nInitiative: abc`).stdout.includes('trailer ok: abc'), true);
 });
 
 test('workflow contém a cópia atual do check.mjs', () => {
