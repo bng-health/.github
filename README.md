@@ -50,17 +50,21 @@ name: initiative
 on:
   pull_request:
     # edited: corrigir a descrição roda o check de novo
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, reopened]
 
 permissions:
   pull-requests: read
 
 jobs:
   initiative:
-    uses: bng-health/.github/.github/workflows/initiative-trailer.yml@main
+    uses: bng-health/.github/.github/workflows/initiative-trailer.yml@<sha-do-commit>
     with:
-      mode: warn   # trocar para require na data combinada
+      mode: ${{ vars.TRAILER_MODE || 'warn' }}
 ```
+
+PR de bot e PR de release para a `main` (`release-please--*` ou `homolog`, do próprio repo) são isentos.
+
+Sem `synchronize`, um push novo não roda o check: antes de torná-lo obrigatório na branch, inclua `synchronize`, senão o commit novo fica sem o check.
 
 Repos com template de PR próprio (`.github/PULL_REQUEST_TEMPLATE.md`) não herdam o template da org: acrescente a linha `Initiative:` ao fim do template do repo no mesmo PR de ativação.
 

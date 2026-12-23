@@ -85,6 +85,15 @@ export function isBot(login, type) {
   return type === 'Bot' || /\[bot\]$/i.test(String(login ?? ''));
 }
 
+// Release PRs into main, from a branch of the same repo (never a fork):
+// release-please branches and the homolog -> main promotion.
+const RELEASE_HEAD_RE = /^(?:release-please--.+|homolog)$/;
+
+export function isRelease({ headRef, baseRef, headRepo, baseRepo }) {
+  if (!headRepo || headRepo !== baseRepo) return false;
+  return baseRef === 'main' && RELEASE_HEAD_RE.test(String(headRef ?? ''));
+}
+
 const HOW_TO_FIX = [
   'Como corrigir: edite a descrição do PR e coloque, como **última linha**, uma destas:',
   '',
@@ -103,12 +112,15 @@ const HOW_TO_FIX = [
   '- Salvar a descrição roda o check de novo (ou use "Re-run": o check relê a descrição atual).',
 ].join('\n');
 
-export function evaluate({ body, author, authorType, mode = 'warn' }) {
+export function evaluate({ body, author, authorType, mode = 'warn', ...refs }) {
   if (mode !== 'warn' && mode !== 'require') {
     return { status: 'config', exitCode: 1, level: 'error', title: 'initiative-trailer', message: `input mode inválido: \`${mode}\` (use warn ou require)` };
   }
   if (isBot(author, authorType)) {
     return { status: 'bot', exitCode: 0, level: 'notice', title: 'Initiative', message: `autor ${author} é bot: isento do trailer` };
+  }
+  if (isRelease(refs)) {
+    return { status: 'release', exitCode: 0, level: 'notice', title: 'Initiative', message: `PR de release (${refs.headRef} -> ${refs.baseRef}): isento do trailer` };
   }
   const trailer = findTrailer(body);
   if (trailer) {
@@ -145,17 +157,18 @@ export function annotation(result) {
 }
 
 export function summary(result, mode) {
-  const icon = { ok: '✅', bot: '🤖', missing: mode === 'require' ? '❌' : '⚠️', invalid: mode === 'require' ? '❌' : '⚠️', config: '❌' }[result.status] ?? 'ℹ️';
+  const icon = { ok: '✅', bot: '🤖', release: '🤖', missing: mode === 'require' ? '❌' : '⚠️', invalid: mode === 'require' ? '❌' : '⚠️', config: '❌' }[result.status] ?? 'ℹ️';
   const parts = [`### ${icon} Initiative trailer (modo \`${mode}\`)`, '', result.message];
   if (result.howToFix) {
-    if (mode === 'warn') parts.push('', '> Em modo `warn` este check não bloqueia o merge, mas a partir da ativação do modo `require` o PR fica bloqueado sem a linha.');
+    if (mode === 'warn') parts.push('', '> Em modo `warn` este check não bloqueia o merge.');
     parts.push('', result.howToFix);
   }
   return parts.join('\n') + '\n';
 }
 
 export async function loadPr(env, fetchImpl = globalThis.fetch) {
-  const pr = { body: env.PR_BODY ?? '', author: env.PR_AUTHOR ?? '', authorType: env.PR_AUTHOR_TYPE ?? '', source: 'event' };
+  const pr = { body: env.PR_BODY ?? '', author: env.PR_AUTHOR ?? '', authorType: env.PR_AUTHOR_TYPE ?? '',
+    headRef: env.PR_HEAD_REF ?? '', baseRef: env.PR_BASE_REF ?? '', headRepo: env.PR_HEAD_REPO ?? '', baseRepo: env.REPO ?? '', source: 'event' };
   if (!env.GITHUB_TOKEN || !env.REPO || !env.PR_NUMBER || !fetchImpl) return pr;
   try {
     const api = env.GITHUB_API_URL || 'https://api.github.com';
@@ -164,7 +177,7 @@ export async function loadPr(env, fetchImpl = globalThis.fetch) {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    return { body: data.body ?? '', author: data.user?.login ?? pr.author, authorType: data.user?.type ?? pr.authorType, source: 'api' };
+    return { ...pr, body: data.body ?? '', author: data.user?.login ?? pr.author, authorType: data.user?.type ?? pr.authorType, source: 'api' };
   } catch (err) {
     return { ...pr, fetchError: String(err?.message ?? err) };
   }
